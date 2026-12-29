@@ -1123,3 +1123,20 @@ def relabel_by_mean_emission(
         new_labels[labels == c] = state
 
     return new_labels
+
+def set_window_specs_for_resolution(res):        
+    if res == "wgbs":
+        return [
+            (500, "500bp"),
+            (40_000, "40kb"),
+            (450_000, "450kb"),
+        ]
+    elif res == "450k":
+        return [
+            (40_000, "40kb"),
+            (450_000, "450kb"),
+        ]
+    elif res in {"27k", "850k"}:
+        raise ValueError(f"Defaults for {res} are not implemented.")
+    else:
+        raise ValueError(f"Unsupported methylation resolution: {res}")

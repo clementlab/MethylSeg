@@ -38,6 +38,7 @@ from .utils import (
     normalize_state_label,
     plot_state_labels,
     relabel_by_mean_emission,
+    set_window_specs_for_resolution,
 )
 
 
@@ -46,10 +47,7 @@ class MethylStateAssigner:
 
     def __init__(
         self,
-        window_specs: List[Tuple[int, str]] = [
-            (40_000, "40kb"),
-            (450_000, "450kb"),
-        ],
+        window_specs: List[Tuple[int, str]] | None = None,
         n_states: int = 4,
         int_low_cutoff: float = 0.2,
         int_high_cutoff: float = 0.7,
@@ -58,6 +56,7 @@ class MethylStateAssigner:
         random_state: Optional[int] = 42,
         cluster_space: str = "pca",
         n_pca: Optional[int] = 5,
+        resolution: str = None,
     ):
         """
         Parameters
@@ -81,8 +80,16 @@ class MethylStateAssigner:
             Space in which to perform k-means clustering ('pca' or 'raw').
         n_pca
             Number of principal components to use if cluster_space is 'pca'.
+        resolution
+            Resolution for the data being segmented, current supported resolutions are '450k' and 'wgbs'
         """
         self.window_specs = window_specs
+        self.resolution = resolution
+        if self.window_specs is None and self.resolution is not None:
+            self._ensure_window_specs(self.resolution)
+        if self.window_specs is None and self.resolution is None:
+            warnings.warn("Window specs and resolution are both None. This will raise an error in future versions", UserWarning,
+        stacklevel=2,)
         self.n_states = n_states
         self.int_low_cutoff = int_low_cutoff
         self.int_high_cutoff = int_high_cutoff
@@ -91,6 +98,10 @@ class MethylStateAssigner:
         self.random_state = random_state
         self.cluster_space = self._validate_cluster_space(cluster_space)
         self.n_pca = n_pca
+
+    def _ensure_window_specs(self, resolution):
+        if self.window_specs is None:
+            self.window_specs = set_window_specs_for_resolution(resolution)
 
     @staticmethod
     def _validate_cluster_space(cluster_space: str) -> str:
@@ -329,6 +340,10 @@ class MethylStateAssigner:
             ``(model, pca_scores, relabeled_labels)`` where ``pca_scores`` is
             ``None`` when clustering in raw feature space.
         """
+
+        if self.window_specs is None:
+            raise ValueError("Window specs must be set.")
+
         feature_cols = self.resolve_feature_cols(
             emission_df=emission_df,
             feature_cols=feature_cols,
@@ -2185,6 +2200,7 @@ class MethylStateAssigner:
             ``(meth_data, emission_df)`` aligned for downstream clustering or
             plotting.
         """
+        self._ensure_window_specs(sample_info.resolution)
 
         meth_data = sample_info.meth_data.copy()
 
@@ -2373,6 +2389,8 @@ class MethylStateAssigner:
             fitted training sample.
         """
         self.train_sample = sample_info.sample_id
+        self._ensure_window_specs(sample_info.resolution)
+        
         self.train_sample_info = sample_info
         meth_data, emission_df, training_summary_df = (
             self._prepare_training_data_for_kmeans(

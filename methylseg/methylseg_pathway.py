@@ -44,7 +44,7 @@ class MethylSegPathway:
         out_dir
             Output directory to attach to the loaded pathway.
         resolution
-            Reference model family to load, typically ``"450k"`` or WGBS.
+            Reference model family to load, ``"450k"`` or WGBS.
         download_if_missing
             If ``True``, download packaged model artifacts when the local files
             are missing or still Git LFS pointers.
@@ -359,6 +359,7 @@ class MethylSegPathway:
             random_state=self.random_state,
             cluster_space=cluster_space,
             n_pca=n_pca,
+            resolution=self.train_sample_info.resolution
         )
         self.cluster_space = self.assigner.cluster_space
         self.n_pca = self.assigner.n_pca
