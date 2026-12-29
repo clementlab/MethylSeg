@@ -44,7 +44,7 @@ def download_data_files(cleanup_existing=False):
     None
         Downloads, extracts, and cleans up the packaged reference archive.
     """
-    FILE_ID = "1pylU2nyidkmrhp8Gwgz5-VjjvgAMf4Gv"
+    FILE_ID = "1huOyAy5ICCvWnpG_BVHjl9dmOSpyCmze"
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     archive_path = DATA_DIR / "data.tar.gz"

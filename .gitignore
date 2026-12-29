@@ -18,3 +18,9 @@ data/*
 docs/_build/*
 dist/*
 methylseg.egg-info/*
+methylseg/data/
+tests-aggregation/
+!data/.generate_reference_files/
+data/.generate_reference_files/*
+!data/.generate_reference_files/package_reference_files.py
+!data/.generate_reference_files/README.md

@@ -4,6 +4,8 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22904886.svg)](https://doi.org/10.5281/zenodo.22904886) [![PyPI Downloads](https://static.pepy.tech/personalized-badge/methylseg?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/methylseg)
 
+[![Segmentation integration](https://github.com/clementlab/MethylSeg/actions/workflows/segmentation-integration.yml/badge.svg?branch=main&event=push)](https://github.com/clementlab/MethylSeg/actions/workflows/segmentation-integration.yml)
+
 MethylSeg is a Python toolkit for identifying methylation domains from
 whole-genome bisulfite sequencing (WGBS) and microarray methylation data. It
 supports data preparation, methylation-state model training, genome
@@ -94,6 +96,22 @@ hm450k_saved = MethylSegPathway.get_pretrained_model(
     resolution="450k",
 )
 ```
+
+
+### Recommended context windows
+
+The recommended window sizes depend on the data resolution: WGBS uses 500 bp,
+40 kb, and 450 kb; HM450K uses 40 kb and 450 kb. The 500 bp window captures
+local context in dense WGBS data and is not part of the HM450K defaults.
+
+`MethylSegPathway` selects these windows from the training sample resolution
+when `window_specs` is omitted. When constructing `MethylStateAssigner` directly,
+provide `resolution="wgbs"` or `resolution="450k"`, or pass explicit
+`window_specs` as `(size_in_bp, label)` pairs. Explicit windows override the
+resolution defaults. As a deprecated compatibility path, omitting both issues a
+warning and selects windows from the sample during preparation or training.
+Defaults for `"27k"` and `"850k"` are not available;
+provide appropriate windows explicitly for those platforms.
 
 ## Quickstart
 

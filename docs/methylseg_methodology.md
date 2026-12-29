@@ -56,7 +56,7 @@ Methylation-state proportions are calculated using the following beta-value thre
 - **Intermediate methylation:** beta value >= 0.2 and <= 0.7
 - **High methylation:** beta value > 0.7
 
-The genomic window sizes are configurable, allowing users to adjust the genomic scales represented by the contextual features and identify methylation patterns at different scales.
+The genomic window sizes are configurable, allowing users to adjust the genomic scales represented by the contextual features and identify methylation patterns at different scales. The recommended defaults are **500 bp, 40 kb, and 450 kb for WGBS**, and **40 kb and 450 kb for HM450K**. The 500 bp window captures local context in dense WGBS data; using only the HM450K windows for WGBS may produce poor results. `MethylSegPathway` selects defaults from the training sample resolution. For direct `MethylStateAssigner` use, specify `resolution="wgbs"` or `resolution="450k"`, or supply explicit `window_specs` pairs; explicit windows take precedence. Omitting both is deprecated and emits a warning; windows are then selected from the sample during preparation or training. Defaults for 27k and 850k arrays are not available, so those platforms require explicit windows.
 
 ## 3. CpG state assignment
 
