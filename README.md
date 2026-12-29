@@ -303,3 +303,53 @@ to apply independently. When cleaning older region files that already span
 gaps, supply `probe_data` to reconstruct boundaries and per-piece statistics;
 region coordinates alone cannot reveal gaps inside an existing region.
 Existing output files and completion markers are not invalidated automatically.
+
+## Dropped regions after cleaning
+
+After `pathway.get_clean_regions(...)`, `pathway.dropped_regions` is a pandas
+DataFrame of merged candidates that failed the cleaning cutoffs in that call.
+It includes coordinates, mean beta, probe count, length, sample ID, `old_state`,
+and `reason`. Reasons are `low coverage ambiguous` for `probe_count < min_cpgs`
+and `length failed cutoff` for `length < min_region_length`; both are retained
+when both apply. Here coverage refers to CpG count, not sequencing read depth.
+
+Each cleaning run saves `clean_regions/dropped_regions_{chrom}_{sample_id}.tsv`
+and `.bed`. Summary generation combines the chromosome tables into
+`summary_files/dropped_regions.tsv` and `summary_files/dropped_regions.bed`.
+The TSV reloads with `pd.read_csv(path, sep="\t")`; the BED4 can be loaded into
+IGV and uses `old_state|reason` as the feature name (spaces become underscores).
+Coordinates follow the existing zero-based, half-open region convention.
+Empty results still produce a TSV header and an empty BED.
+
+The audit describes candidates **after merging**: `old_state` is the candidate
+state before rejection, and `contains_intermediate`, `n_segments`,
+`n_pmd_segments`, and `n_intermediate_segments` describe its composition.
+The audit does not include genomic exclusion masks, missing-data gaps, or CpGs
+removed before segmentation. It does not change which cleaned regions survive.
+
+## CpG density emission feature (v2, breaking)
+
+Every emission window now adds `{label}_cpg_density`: measured CpGs per kb of
+the window's usable length. The window is clipped to the chromosome and has
+centromeres, telomeres, and CpG gaps larger than `max_cpg_gap_bp` removed, so
+CpGs near chromosome ends and assembly gaps are not made to look CpG-poor. This
+uses the packaged UCSC chromosome sizes for the required `genome_build`. Density
+is part of the default clustering features, so v2 models and calls differ from
+v1. The raw `{label}_n_cpg` counts remain in the emission table but are not
+clustered by default. Models fitted before v2 still predict with their saved
+feature columns. See `docs/methylseg_methodology.md` for details and caveats.
+
+Advanced: fix the clustering columns explicitly with `feature_cols`:
+
+```python
+MethylSegPathway(..., genome_build="hg38",
+                 feature_cols=["beta", "40kb_avg_meth", "40kb_cpg_density"])
+```
+
+```yaml
+state_assigner:
+  feature_cols: [beta, 40kb_avg_meth, 40kb_cpg_density]  # null = defaults
+```
+
+Unknown column names fail when the model is fitted, and the error lists the
+available columns.

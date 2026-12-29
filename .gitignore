@@ -1,5 +1,5 @@
 examples/wgbs_test_data/*
-__pycache__/*
+**/__pycache__/
 *.pyc
 *.pyo
 *.bak
@@ -20,3 +20,4 @@ dist/*
 methylseg.egg-info/*
 methylseg/data/*
 tests/*
+!tests/test_dropped_regions.py

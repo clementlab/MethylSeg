@@ -389,6 +389,11 @@ class MethylSegConfig:
             "int_low_cutoff": getattr(inst.assigner, "int_low_cutoff", None),
             "int_high_cutoff": getattr(inst.assigner, "int_high_cutoff", None),
             "high_cutoff": getattr(inst.assigner, "high_cutoff", None),
+            "feature_cols": (
+                None
+                if getattr(inst.assigner, "feature_cols", None) is None
+                else list(inst.assigner.feature_cols)
+            ),
         }
 
         if hasattr(inst.analyzer, "state_cutoffs"):
@@ -842,6 +847,16 @@ class MethylSegConfig:
             )
         )
 
+        feature_cols = state_assigner_cfg.get("feature_cols")
+        if feature_cols is not None:
+            if isinstance(feature_cols, str) or not all(
+                isinstance(col, str) for col in feature_cols
+            ):
+                raise ValueError(
+                    "state_assigner.feature_cols must be null or a list of column names."
+                )
+            feature_cols = list(feature_cols)
+
         train_chroms = self._normalize_train_chroms(pathway_cfg.get("train_chroms"))
 
         max_cpg_per_chrom = pathway_cfg.get(
@@ -1031,6 +1046,7 @@ class MethylSegConfig:
             exclude_centromeres=pathway_cfg.get("exclude_centromeres", True),
             exclude_telomeres=pathway_cfg.get("exclude_telomeres", False),
             genome_build=genome_build,
+            feature_cols=feature_cols,
             state_assignment_method=state_assignment_method,
             definition_method=definition_method,
             complex_definition_max_depth=complex_definition_max_depth,

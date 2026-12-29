@@ -5,6 +5,7 @@ pieces of each chromosome outside the mask; cleaners must never merge different
 blocks, even when the configured merge distance exceeds the excluded interval.
 """
 from bisect import bisect_right
+from functools import lru_cache
 from importlib.resources import files
 
 import pandas as pd
@@ -56,6 +57,27 @@ def load_exclusions(genome_build, exclude_centromeres=True,
         if kind in selected:
             result.setdefault(chrom, []).append((int(start), int(end)))
     return {chrom: _merge_intervals(intervals) for chrom, intervals in result.items()}
+
+
+@lru_cache(maxsize=None)
+def load_chrom_sizes(genome_build):
+    """Return packaged primary-chromosome lengths as ``{chrom: length_bp}``."""
+    build = validate_genome_build(genome_build)
+    resource = files(__package__).joinpath("data", "genomic_exclusions", f"{build}.chrom.sizes")
+    sizes = {}
+    for line in resource.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        chrom, length = line.split("\t")[:2]
+        sizes[chrom] = int(length)
+    return sizes
+
+
+@lru_cache(maxsize=None)
+def density_masks(genome_build):
+    """Centromere and telomere masks for CpG density, independent of cleaning flags."""
+    return load_exclusions(genome_build, exclude_centromeres=True,
+                           exclude_telomeres=True)
 
 
 def split_regions(regions_df, exclusions, probe_data=None):

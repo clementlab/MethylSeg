@@ -44,6 +44,20 @@ class MethylSegPathway:
         self._max_cpg_gap_bp = validate_max_cpg_gap_bp(value)
         if hasattr(self, "segmentor"):
             self.segmentor.max_cpg_gap_bp = self._max_cpg_gap_bp
+        if hasattr(self, "assigner"):
+            self.assigner.max_cpg_gap_bp = self._max_cpg_gap_bp
+
+    @property
+    def genome_build(self) -> str:
+        """Validated assembly; also bounds the assigner's CpG density windows."""
+        return self._genome_build
+
+    @genome_build.setter
+    def genome_build(self, value: str) -> None:
+        from .genomic_exclusions import validate_genome_build
+        self._genome_build = validate_genome_build(value)
+        if hasattr(self, "assigner"):
+            self.assigner.genome_build = self._genome_build
 
     @classmethod
     def get_pretrained_model(
@@ -234,6 +248,7 @@ class MethylSegPathway:
         *,
         genome_build: str,
         max_cpg_gap_bp: int | None = 10_000_000,
+        feature_cols: list[str] | None = None,
     ):
         """
         Initialize a complete methylation-state training and segmentation pathway.
@@ -292,7 +307,8 @@ class MethylSegPathway:
             Minimum CpG count required for retained clean regions.
         max_cpg_gap_bp
             Maximum consecutive CpG start spacing in bases (default 10 Mb).
-            None allows regions to span any missing-data gap.
+            None allows regions to span any missing-data gap. Larger gaps are
+            also removed from the CpG density windows.
         merge_gap_bp
             Maximum gap in base pairs for merging adjacent same-state regions.
         merge_with_intermediate
@@ -308,6 +324,11 @@ class MethylSegPathway:
         genome_build
             Required assembly of the input coordinates (hg38/GRCh38 or
             hg19/GRCh37). Never inferred or defaulted, even if masking is off.
+            Also supplies chromosome lengths and centromere/telomere masks for
+            the edge-corrected ``{label}_cpg_density`` emission features.
+        feature_cols
+            Advanced: fixed emission columns used to fit KMeans. ``None`` uses
+            every emission column except the raw ``{label}_n_cpg`` counts.
         """
         from .genomic_exclusions import validate_genome_build
         genome_build = validate_genome_build(genome_build)
@@ -438,13 +459,14 @@ class MethylSegPathway:
         self.complex_definition_min_leaf_fraction = complex_definition_min_leaf_fraction
         self.complex_definition_max_prune_loss = complex_definition_max_prune_loss
         self.min_region_cpgs = int(min_region_cpgs)
+        self.dropped_regions = self._empty_dropped_regions_df()
         self.merge_gap_bp = int(merge_gap_bp)
         self.merge_with_intermediate = bool(merge_with_intermediate)
         self.merge_with_intermediate_gap_bp = int(merge_with_intermediate_gap_bp)
         self.exclude_centromeres = bool(exclude_centromeres)
         self.exclude_telomeres = bool(exclude_telomeres)
-        self.genome_build = str(genome_build)
-        
+        self.genome_build = genome_build
+
         self._init_hmm()
 
         self.assigner = MethylStateAssigner(
@@ -457,6 +479,9 @@ class MethylSegPathway:
             random_state=self.random_state,
             cluster_space=cluster_space,
             n_pca=n_pca,
+            genome_build=self.genome_build,
+            max_cpg_gap_bp=self.max_cpg_gap_bp,
+            feature_cols=feature_cols,
         )
         self.cluster_space = self.assigner.cluster_space
         self.n_pca = self.assigner.n_pca
@@ -824,6 +849,51 @@ class MethylSegPathway:
         )
 
     @staticmethod
+    def _empty_dropped_regions_df() -> pd.DataFrame:
+        return pd.DataFrame(columns=[
+            "CpG_chrm", "start", "end", "avg_beta", "probe_count", "length",
+            "old_state", "reason", "sample_id", "n_segments",
+            "contains_intermediate", "n_pmd_segments", "n_intermediate_segments",
+        ])
+
+    def _records_to_dropped_regions_df(
+        self, records, *, min_region_length, min_cpgs, sample_id
+    ) -> pd.DataFrame:
+        """Audit rejected merged candidates at the same cutoffs as retention."""
+        dropped = []
+        for record in records:
+            reasons = []
+            if record["probe_count"] < min_cpgs:
+                reasons.append("low coverage ambiguous")
+            if record["length"] < min_region_length:
+                reasons.append("length failed cutoff")
+            if reasons:
+                dropped.append(dict(
+                    record,
+                    old_state=self._coerce_region_state(record["state"]).name,
+                    reason="; ".join(reasons),
+                    sample_id=sample_id,
+                ))
+        return pd.DataFrame(dropped).reindex(
+            columns=self._empty_dropped_regions_df().columns
+        ).reset_index(drop=True)
+
+    def _write_dropped_regions(
+        self, frame: pd.DataFrame, directory: Path, suffix: str = ""
+    ) -> list[str]:
+        """Write a reloadable table and a BED4 with state/reason in its name."""
+        directory.mkdir(parents=True, exist_ok=True)
+        tsv_path = directory / f"dropped_regions{suffix}.tsv"
+        bed_path = directory / f"dropped_regions{suffix}.bed"
+        frame.to_csv(tsv_path, sep="\t", index=False)
+        bed = frame.loc[:, ["CpG_chrm", "start", "end"]].copy()
+        bed["name"] = (frame["old_state"] + "|" + frame["reason"]).str.replace(
+            " ", "_", regex=False
+        )
+        bed.to_csv(bed_path, sep="\t", header=False, index=False)
+        return [str(tsv_path), str(bed_path)]
+
+    @staticmethod
     def _clean_metadata_columns(state: MethylationStates) -> list[str]:
         base_columns = [
             "CpG_chrm",
@@ -1141,6 +1211,17 @@ class MethylSegPathway:
         The metadata TSV is the full cleaned record used by plotting; the BED is
         the slim interval export.
 
+        Candidates rejected by the post-merge length/CpG cutoffs are available as
+        ``self.dropped_regions`` for this call, with ``old_state`` and ``reason``.
+        Both failures are recorded when applicable. "low coverage ambiguous"
+        means fewer than ``min_cpgs`` probes, not sequencing read depth.
+        Chromosome-local ``dropped_regions_{chrom}_{sample_id}.tsv/.bed`` files
+        are saved in ``clean_regions/`` and combined in ``summary_files/``.
+        These audit candidates after merging, not genomic masks, missing-data
+        gaps, or CpGs removed during input preparation. The old state is the
+        candidate state at filtering; intermediate absorption is recorded in
+        ``contains_intermediate`` and the segment-count columns.
+
         When ``merge_with_intermediate`` is true, cleaned ``LOW``, ``PMD``, and
         ``HIGH`` regions may each absorb adjacent ``Intermediate`` segments if
         they are close enough under ``merge_with_intermediate_gap_bp``. Raw
@@ -1206,12 +1287,17 @@ class MethylSegPathway:
         clean_dir = self._clean_regions_dir()
         clean_dir.mkdir(parents=True, exist_ok=True)
         resolved_chrom = str(chrom) if chrom is not None else None
+        self.dropped_regions = self._empty_dropped_regions_df()
 
         # If there is nothing to clean, still write empty artifacts so downstream
         # plotting/export code can rely on the expected files being present.
         if regions_df is None or regions_df.empty:
             summary_paths = {}
             if resolved_chrom is not None:
+                self._write_dropped_regions(
+                    self.dropped_regions, clean_dir,
+                    suffix=f"_{resolved_chrom}_{resolved_sample_id}",
+                )
                 for state in MethylationStates:
                     empty_df = self._empty_clean_regions_df()
                     self._write_bed(
@@ -1316,11 +1402,9 @@ class MethylSegPathway:
         # Decide which chromosomes need outputs. In chromosome-scoped mode we still
         # emit empty files even if the selected chromosome has no rows after filtering.
         target_chroms = (
-            clean_df["CpG_chrm"].dropna().astype(str).drop_duplicates().tolist()
+            regions_df["CpG_chrm"].dropna().astype(str).drop_duplicates().tolist()
+            if resolved_chrom is None else [resolved_chrom]
         )
-        if not target_chroms and resolved_chrom is not None:
-            target_chroms = [resolved_chrom]
-
         # Stage 1: split the normalized rows into per-chromosome streams so each
         # chromosome can be cleaned independently.
         grouped_rows = {
@@ -1394,8 +1478,16 @@ class MethylSegPathway:
 
         # Stage 5: apply the shared filtering/formatting step and write the
         # chromosome-local BED/metadata outputs for each state.
+        dropped_frames = []
         for chrom_name in target_chroms:
+            chrom_dropped = []
             for state in MethylationStates:
+                chrom_dropped.append(self._records_to_dropped_regions_df(
+                    merged_records_by_chrom[str(chrom_name)][state],
+                    min_region_length=min_region_length,
+                    min_cpgs=min_cpgs,
+                    sample_id=resolved_sample_id,
+                ))
                 state_df = self._records_to_clean_state_df(
                     merged_records_by_chrom[str(chrom_name)][state],
                     state=state,
@@ -1419,6 +1511,18 @@ class MethylSegPathway:
                     sep="\t",
                     index=False,
                 )
+            nonempty = [frame for frame in chrom_dropped if not frame.empty]
+            dropped_df = (
+                pd.concat(nonempty, ignore_index=True).sort_values(["start", "end"])
+                .reset_index(drop=True) if nonempty else self._empty_dropped_regions_df()
+            )
+            self._write_dropped_regions(
+                dropped_df, clean_dir, suffix=f"_{chrom_name}_{resolved_sample_id}"
+            )
+            if not dropped_df.empty:
+                dropped_frames.append(dropped_df)
+        if dropped_frames:
+            self.dropped_regions = pd.concat(dropped_frames, ignore_index=True)
 
         summary_paths: dict[MethylationStates, Path] = {}
         # When running across all chromosomes, also build the combined summary
@@ -1549,6 +1653,20 @@ class MethylSegPathway:
                     index=False,
                 )
                 written_paths.append(str(clean_path))
+
+            dropped_frames = []
+            for chrom_name in resolved_chroms:
+                path = self._clean_regions_dir() / f"dropped_regions_{chrom_name}_{sample_id}.tsv"
+                if path.exists():
+                    frame = pd.read_csv(path, sep="\t")
+                    if not frame.empty:
+                        dropped_frames.append(frame)
+            dropped_df = (
+                pd.concat(dropped_frames, ignore_index=True)
+                .sort_values(["CpG_chrm", "start", "end"]).reset_index(drop=True)
+                if dropped_frames else self._empty_dropped_regions_df()
+            )
+            written_paths.extend(self._write_dropped_regions(dropped_df, summary_dir))
 
         return written_paths
 

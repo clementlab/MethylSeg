@@ -46,7 +46,15 @@ Within each window, MethylSeg calculates:
 - the standard deviation of beta values;
 - the proportion of lowly methylated CpGs;
 - the proportion of intermediately methylated CpGs; and
-- the proportion of highly methylated CpGs.
+- the proportion of highly methylated CpGs;
+- the number of measured CpGs (`{label}_n_cpg`); and
+- the measured CpG density (`{label}_cpg_density`), in CpGs per kb of usable window.
+
+CpG density helps separate hypomethylated CpG islands from hypomethylated low-CpG regions such as PMDs, which look similar on beta-value summaries alone. The density denominator is the window's *usable* length rather than its nominal size: the window is clipped to the chromosome (packaged UCSC chromosome sizes for the required `genome_build`), and centromeres, telomeres, and CpG-to-CpG gaps larger than `max_cpg_gap_bp` are subtracted. Centromeres and telomeres are always removed here, independent of the region-cleaning `exclude_centromeres`/`exclude_telomeres` settings. Without this correction, windows near chromosome ends and assembly gaps would look artificially CpG-poor. A centromere or telomere interval that contains measured CpGs (possible for hg38 centromere models) is treated as measurable and is not subtracted. The usable span is floored at 2 bp per counted CpG, and contigs without a packaged size are clipped to their first and last observed CpG. CpGs beyond a chromosome's packaged length trigger a warning, because this usually means `genome_build` does not match the input coordinates.
+
+Density counts *measured* CpGs, not every CpG in the reference genome. For WGBS it also reflects coverage after filtering; for arrays it reflects probe placement, which is enriched at CpG islands.
+
+Count and density features are `log1p`-transformed before scaling. By default, clustering uses every feature except the raw `{label}_n_cpg` counts, which are kept in the emission table for diagnostics; in the interior of a chromosome they carry the same information as density. Advanced users can fix the clustering columns with the `feature_cols` pathway parameter (saved as `state_assigner.feature_cols` in YAML).
 
 The observed beta value and these window-level summaries are combined to form a multiscale emission profile for each CpG. These emission profiles provide the input for the state-assignment step.
 

@@ -724,6 +724,87 @@ def plot_interactive_beta_scatter(
 
     return fig
 
+WINDOW_FEATURE_SUFFIXES = (
+    "avg_meth",
+    "std",
+    "high_pct",
+    "int_pct",
+    "low_pct",
+    "n_cpg",
+    "cpg_density",
+)
+
+
+@njit
+def _masked_bp_before(x, mask_starts, mask_ends, mask_cumlen):
+    # Masks are sorted, merged, half-open; count masked bp strictly below x.
+    lo = 0
+    hi = len(mask_ends)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if mask_ends[mid] <= x:
+            lo = mid + 1
+        else:
+            hi = mid
+    total = mask_cumlen[lo]
+    if lo < len(mask_starts) and mask_starts[lo] < x:
+        total += x - mask_starts[lo]
+    return total
+
+
+@njit
+def compute_effective_window_bp(
+    positions,
+    window_sizes,
+    span_start,
+    span_end,
+    mask_starts,
+    mask_ends,
+):
+    """
+    Return the usable bp of every CpG-centred window.
+
+    Parameters
+    ----------
+    positions
+        Sorted genomic positions for the CpGs being summarized.
+    window_sizes
+        Window sizes, in base pairs.
+    span_start, span_end
+        Half-open chromosome bounds that windows are clipped to.
+    mask_starts, mask_ends
+        Sorted, merged, half-open intervals removed from each window, such as
+        centromeres, telomeres, and large unobserved CpG gaps.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(n_cpg, n_windows)`` matrix of usable window lengths in bp.
+    """
+    n = len(positions)
+    n_windows = len(window_sizes)
+    n_masks = len(mask_starts)
+    mask_cumlen = np.zeros(n_masks + 1, dtype=np.int64)
+    for k in range(n_masks):
+        mask_cumlen[k + 1] = mask_cumlen[k] + (mask_ends[k] - mask_starts[k])
+
+    effective = np.zeros((n, n_windows))
+    for w in range(n_windows):
+        half = window_sizes[w] // 2
+        for i in range(n):
+            # Matches the inclusive [center - half, center + half] window
+            # used by build_emission_matrix_numba.
+            lo = max(positions[i] - half, span_start)
+            hi = min(positions[i] + half + 1, span_end)
+            if hi <= lo:
+                continue
+            masked = _masked_bp_before(
+                hi, mask_starts, mask_ends, mask_cumlen
+            ) - _masked_bp_before(lo, mask_starts, mask_ends, mask_cumlen)
+            effective[i, w] = hi - lo - masked
+    return effective
+
+
 @njit
 def build_emission_matrix_numba(
     positions,
@@ -732,6 +813,7 @@ def build_emission_matrix_numba(
     int_low_cutoff,
     int_high_cutoff,
     high_cutoff,
+    effective_bp,
 ):
     """
     Build per-CpG emission features for one ordered probe sequence.
@@ -750,11 +832,16 @@ def build_emission_matrix_numba(
         Upper beta threshold for the intermediate-state proportion.
     high_cutoff
         Lower beta threshold for the high-state proportion.
+    effective_bp
+        ``(n_cpg, n_windows)`` usable window lengths from
+        ``compute_effective_window_bp``, used as the CpG-density denominator.
 
     Returns
     -------
     numpy.ndarray
-        Emission matrix with raw beta values plus per-window summary features.
+        Emission matrix with raw beta values plus per-window summary features
+        ordered as ``WINDOW_FEATURE_SUFFIXES``. ``cpg_density`` is CpGs per kb
+        of usable window, with the span floored at 2 bp per counted CpG.
     """
     n = len(betas)
     n_windows = len(window_sizes)
@@ -770,8 +857,8 @@ def build_emission_matrix_numba(
     int_cumsum = np.cumsum(int_mask.astype(np.int64))
     high_cumsum = np.cumsum(high_mask.astype(np.int64))
 
-    # 1 beta + 6 features per window
-    n_features = 1 + 6 * n_windows
+    # 1 beta + 7 features per window
+    n_features = 1 + 7 * n_windows
     X = np.zeros((n, n_features))
 
     # First column = raw beta
@@ -788,6 +875,7 @@ def build_emission_matrix_numba(
         int_pct = np.zeros(n)
         low_pct = np.zeros(n)
         n_cpg = np.zeros(n)
+        cpg_density = np.zeros(n)
 
         left = 0
         right = 0
@@ -832,6 +920,8 @@ def build_emission_matrix_numba(
             int_pct[i] = sum_int / count
             low_pct[i] = sum_low / count
             n_cpg[i] = count
+            span = max(effective_bp[i, w], 2.0 * count)
+            cpg_density[i] = count / span * 1000.0
 
         X[:, feature_col] = avg
         X[:, feature_col + 1] = std
@@ -839,8 +929,9 @@ def build_emission_matrix_numba(
         X[:, feature_col + 3] = int_pct
         X[:, feature_col + 4] = low_pct
         X[:, feature_col + 5] = n_cpg
+        X[:, feature_col + 6] = cpg_density
 
-        feature_col += 6
+        feature_col += 7
 
     return X
 

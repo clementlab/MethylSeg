@@ -26,14 +26,23 @@ from sklearn.preprocessing import StandardScaler
 import umap
 
 
+from .genomic_exclusions import (
+    _merge_intervals,
+    density_masks,
+    load_chrom_sizes,
+    validate_genome_build,
+)
 from .helper_classes import (
     KMeansMethylationModel,
     MethylationStates,
     SampleInfo,
     CANONICAL_AUTOSOMES,
 )
+from .region_gaps import missing_gap_masks, validate_max_cpg_gap_bp
 from .utils import (
+    WINDOW_FEATURE_SUFFIXES,
     build_emission_matrix_numba,
+    compute_effective_window_bp,
     get_biological_state_colors,
     get_present_biological_states,
     normalize_state_label,
@@ -59,6 +68,10 @@ class MethylStateAssigner:
         random_state: Optional[int] = 42,
         cluster_space: str = "pca",
         n_pca: Optional[int] = 5,
+        *,
+        genome_build: str,
+        max_cpg_gap_bp: Optional[int] = 10_000_000,
+        feature_cols: Optional[List[str]] = None,
     ):
         """
         Parameters
@@ -82,6 +95,17 @@ class MethylStateAssigner:
             Space in which to perform k-means clustering ('pca' or 'raw').
         n_pca
             Number of principal components to use if cluster_space is 'pca'.
+        genome_build
+            Required assembly (hg19/GRCh37 or hg38/GRCh38). Supplies the
+            chromosome lengths and centromere/telomere masks that bound the
+            ``{label}_cpg_density`` windows.
+        max_cpg_gap_bp
+            CpG-to-CpG gaps larger than this are also removed from density
+            windows. ``None`` disables gap masking.
+        feature_cols
+            Advanced: fixed emission columns used for clustering. ``None``
+            uses every emission column except the raw ``{label}_n_cpg``
+            counts, so ``{label}_cpg_density`` is included.
         """
         self.window_specs = window_specs
         self.n_states = n_states
@@ -92,6 +116,9 @@ class MethylStateAssigner:
         self.random_state = random_state
         self.cluster_space = self._validate_cluster_space(cluster_space)
         self.n_pca = n_pca
+        self.genome_build = validate_genome_build(genome_build)
+        self.max_cpg_gap_bp = validate_max_cpg_gap_bp(max_cpg_gap_bp)
+        self.feature_cols = None if feature_cols is None else list(feature_cols)
 
     @staticmethod
     def _validate_cluster_space(cluster_space: str) -> str:
@@ -111,6 +138,7 @@ class MethylStateAssigner:
         int_low_cutoff,
         int_high_cutoff,
         high_cutoff,
+        chrom,
     ):
         """
         Build emission features for one ordered probe sequence.
@@ -127,6 +155,9 @@ class MethylStateAssigner:
         int_low_cutoff, int_high_cutoff, high_cutoff
             Thresholds used to derive low/intermediate/high proportions inside
             each window.
+        chrom
+            Chromosome of the sequence. Selects the length and masks used for
+            the edge-corrected ``cpg_density`` denominator.
 
         Returns
         -------
@@ -135,7 +166,19 @@ class MethylStateAssigner:
             and ``feature_names`` are the corresponding column labels.
         """
 
+        positions = np.asarray(positions, dtype=np.int64)
         window_sizes = np.array([w[0] for w in window_specs], dtype=np.int64)
+        span_start, span_end, mask_starts, mask_ends = self._density_bounds(
+            positions, chrom
+        )
+        effective_bp = compute_effective_window_bp(
+            positions,
+            window_sizes,
+            span_start,
+            span_end,
+            mask_starts,
+            mask_ends,
+        )
 
         X = build_emission_matrix_numba(
             positions,
@@ -144,30 +187,72 @@ class MethylStateAssigner:
             int_low_cutoff,
             int_high_cutoff,
             high_cutoff,
+            effective_bp,
         )
 
         # Feature names (Python side)
         feature_names = ["beta"]
         for _, label in window_specs:
             feature_names.extend(
-                [
-                    f"{label}_avg_meth",
-                    f"{label}_std",
-                    f"{label}_high_pct",
-                    f"{label}_int_pct",
-                    f"{label}_low_pct",
-                    f"{label}_n_cpg",
-                ]
+                f"{label}_{suffix}" for suffix in WINDOW_FEATURE_SUFFIXES
             )
 
         return X, feature_names
+
+    def _density_bounds(self, positions: np.ndarray, chrom):
+        """Chromosome span and merged masks bounding the density windows."""
+        chrom = str(chrom)
+        chrom_len = load_chrom_sizes(self.genome_build).get(chrom)
+        if chrom_len is None:
+            warnings.warn(
+                f"{chrom!r} is not a primary {self.genome_build} chromosome; "
+                "CpG density windows are clipped to the observed CpG span "
+                "without centromere/telomere masks.",
+                stacklevel=3,
+            )
+            span_start = int(positions[0]) if len(positions) else 0
+            span_end = int(positions[-1]) + 1 if len(positions) else 0
+            intervals = []
+        else:
+            span_start, span_end = 0, int(chrom_len)
+            if len(positions) and int(positions[-1]) >= span_end:
+                warnings.warn(
+                    f"CpGs on {chrom} extend to {int(positions[-1]):,}, beyond its "
+                    f"{self.genome_build} length {span_end:,}; check genome_build. "
+                    "CpG density is unreliable for these CpGs.",
+                    stacklevel=3,
+                )
+            # A mask holding measured CpGs is evidently measurable sequence
+            # (e.g. hg38 centromere models), so it stays in the denominator.
+            intervals = [
+                (start, end)
+                for start, end in density_masks(self.genome_build).get(chrom, [])
+                if np.searchsorted(positions, start) == np.searchsorted(positions, end)
+            ]
+        if len(positions) > 1 and self.max_cpg_gap_bp is not None:
+            # missing_gap_masks returns (end_prev, start_next); CpG_end is
+            # unknown here, so use start + 2 to match a CpG dinucleotide.
+            probes = pd.DataFrame(
+                {"CpG_chrm": chrom, "CpG_beg": positions, "CpG_end": positions + 2}
+            )
+            intervals.extend(
+                missing_gap_masks(probes, self.max_cpg_gap_bp).get(chrom, [])
+            )
+        merged = _merge_intervals(intervals)
+        mask_starts = np.array([start for start, _ in merged], dtype=np.int64)
+        mask_ends = np.array([end for _, end in merged], dtype=np.int64)
+        return span_start, span_end, mask_starts, mask_ends
 
     def _transform_emission_features(
         self,
         feature_matrix: pd.DataFrame,
     ) -> pd.DataFrame:
         feature_matrix = feature_matrix.copy()
-        count_cols = [col for col in feature_matrix.columns if col.endswith("_n_cpg")]
+        count_cols = [
+            col
+            for col in feature_matrix.columns
+            if col.endswith(("_n_cpg", "_cpg_density"))
+        ]
         for col in count_cols:
             col_values = pd.to_numeric(feature_matrix[col], errors="raise")
             if (col_values.dropna() < 0).any():
@@ -285,8 +370,9 @@ class MethylStateAssigner:
         emission_df
             Emission-feature table whose columns should be filtered.
         feature_cols
-            Optional explicit column list. When omitted, uses all non-count
-            features.
+            Optional explicit column list. When omitted, uses the assigner's
+            ``feature_cols`` setting, or else every column except the raw
+            ``{label}_n_cpg`` counts (``{label}_cpg_density`` is included).
 
         Returns
         -------
@@ -294,16 +380,25 @@ class MethylStateAssigner:
             Ordered feature-column names passed to preprocessing and clustering.
         """
         if feature_cols is None:
+            feature_cols = getattr(self, "feature_cols", None)
+        if feature_cols is None:
             feature_cols = [
                 col
                 for col in emission_df.columns.tolist()
                 if not col.endswith("_n_cpg")
             ]
+        feature_cols = list(feature_cols)
 
         if not feature_cols:
             raise ValueError(
                 "No emission feature columns were selected. Pass feature_cols "
                 "explicitly if you want to include only count-based features."
+            )
+        missing = [col for col in feature_cols if col not in emission_df.columns]
+        if missing:
+            raise ValueError(
+                f"feature_cols not found in emission features: {missing}. "
+                f"Available columns: {emission_df.columns.tolist()}"
             )
 
         return feature_cols
@@ -2235,16 +2330,7 @@ class MethylStateAssigner:
 
         keep_cols = ["beta"]
         for label in windows_to_use:
-            keep_cols.extend(
-                [
-                    f"{label}_avg_meth",
-                    f"{label}_std",
-                    f"{label}_high_pct",
-                    f"{label}_int_pct",
-                    f"{label}_low_pct",
-                    f"{label}_n_cpg",
-                ]
-            )
+            keep_cols.extend(f"{label}_{suffix}" for suffix in WINDOW_FEATURE_SUFFIXES)
 
         col_indices = [feature_names.index(c) for c in keep_cols]
         return X[:, col_indices], keep_cols
@@ -2265,6 +2351,12 @@ class MethylStateAssigner:
         betas = betas[order]
         meth_data = meth_data.iloc[order].reset_index(drop=True)
 
+        chroms = meth_data["CpG_chrm"].astype(str).unique()
+        if len(chroms) != 1:
+            raise ValueError(
+                "Emission features must be built one chromosome at a time; "
+                f"received {sorted(chroms)}."
+            )
         X, feature_names = self.build_emission_matrix(
             positions=positions,
             betas=betas,
@@ -2272,6 +2364,7 @@ class MethylStateAssigner:
             int_low_cutoff=self.int_low_cutoff,
             int_high_cutoff=self.int_high_cutoff,
             high_cutoff=self.high_cutoff,
+            chrom=chroms[0],
         )
         X, feature_names = self._subset_emission_features(
             X=X,

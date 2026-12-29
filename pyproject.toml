@@ -54,7 +54,7 @@ include-package-data = true
 include = ["methylseg*"]
 
 [tool.setuptools.package-data]
-methylseg = ["data/genomic_exclusions/*.bed", "data/genomic_exclusions/*.json", "data/genomic_exclusions/*.md", "data/genomic_exclusions/*.tsv"]
+methylseg = ["data/genomic_exclusions/*.bed", "data/genomic_exclusions/*.json", "data/genomic_exclusions/*.md", "data/genomic_exclusions/*.tsv", "data/genomic_exclusions/*.sizes"]
 
 [project.scripts]
 methylseg = "methylseg.cli:main"
