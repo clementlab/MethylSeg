@@ -60,7 +60,10 @@ class MethylStateAnalyzer:
         self.assigner = assigner
         self.out_dir = out_dir
         self.train_joint = None
-        self.window_specs = assigner.window_specs
+
+    @property
+    def window_specs(self):
+        return self.assigner.window_specs
 
     def _populate_kmeans_state_display(self, train_joint: pd.DataFrame) -> pd.DataFrame:
         train_joint = train_joint.copy()
@@ -138,6 +141,9 @@ class MethylStateAnalyzer:
             raise AttributeError(
                 "MethylStateAnalyzer must have an `assigner` with `window_specs`."
             )
+
+        if self.assigner.window_specs is None:
+            raise ValueError("Window specs not set.")
 
         window_labels = [label for _, label in self.assigner.window_specs]
         if not window_labels:
@@ -501,6 +507,9 @@ class MethylStateAnalyzer:
             beta_high_min = beta_high_max_default
 
         final_pmd_cutoffs = {}
+
+        if self.assigner.window_specs is None:
+            raise ValueError("Window specs not set.")
 
         for _, label in self.assigner.window_specs:
             cfg = (pmd_cutoffs or {}).get(label, {})
